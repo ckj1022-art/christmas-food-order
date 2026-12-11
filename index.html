@@ -484,6 +484,15 @@
       .order-card .o-items .amt { font-weight: 700; white-space: nowrap; }
       .order-card .o-note { color: var(--ink-soft); font-size: .88rem; margin-top: 6px; }
       .order-card .o-total { border-top: 1px dashed var(--line); margin-top: 8px; padding-top: 8px; text-align: right; font-weight: 900; }
+      .order-card .o-actions { margin-top: 10px; display: flex; justify-content: flex-end; }
+      .admin-del-btn {
+        border: 2px solid var(--berry); color: var(--berry); background: var(--surface);
+        border-radius: 999px; font-weight: 900; padding: 8px 18px; min-height: 42px; font-size: .92rem;
+        display: inline-flex; align-items: center; gap: 6px;
+      }
+      .admin-del-btn:hover { background: var(--berry); color: #fff; }
+      .admin-del-btn:active { background: var(--berry-deep); border-color: var(--berry-deep); color: #fff; }
+      .admin-del-btn:disabled { opacity: .5; }
       .empty-state { text-align: center; color: var(--ink-soft); padding: 34px 10px; font-weight: 700; }
       .loading { text-align: center; color: var(--ink-soft); padding: 26px 10px; }
 
@@ -592,7 +601,8 @@
         </div>
         <div class="admin-note">
           <b>同名多筆訂單：</b>同一個名字訂 2 筆以上是正常的，明細會分開列出並標示「同名第 N 筆」，上方統計會自動加總，不會互相覆蓋。<br />
-          <b>夥伴改單：</b>夥伴可自行到「查詢／修改我的訂單」分頁改數量、在同一筆訂單加購其他品項或取消整筆；改完後回到這裡按「重新整理」，就會看到更新後的總數與明細。
+          <b>夥伴改單：</b>夥伴可自行到「查詢／修改我的訂單」分頁改數量、在同一筆訂單加購其他品項或取消整筆；改完後回到這裡按「重新整理」，就會看到更新後的總數與明細。<br />
+          <b>刪除訂單：</b>每筆明細下方都有「刪除訂單」按鈕，點下會先跳出確認，確認後整筆刪除，品項總數、總金額與限量剩餘都會一起扣回來。
         </div>
         <div class="stat-grid">
           <div class="stat"><div class="num" id="statOrders">–</div><div class="lbl">訂單筆數</div></div>
@@ -705,6 +715,7 @@
       var soldMap = {};   // code -> 已訂數量（來自後端）
       var soldKnown = false;
       var orderingClosed = false;
+      var adminOrdersCache = [];
 
       function subtotal(item, n) {
         if (item.bundle) {
@@ -880,6 +891,7 @@
         return d.toLocaleString("zh-TW", { timeZone: "Asia/Taipei", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
       }
       function renderAdmin(data) {
+        adminOrdersCache = data.orders || [];
         var totalQty = 0;
         data.totals.forEach(function (t) { totalQty += t.qty; });
         document.getElementById("statOrders").textContent = data.orderCount;
@@ -936,10 +948,12 @@
           }).join("");
           var noteHtml = o.note ? '<div class="o-note">備註：' + escapeHtml(o.note) + "</div>" : "";
           var dupHtml = (o._dupTotal && o._dupTotal > 1) ? '<span class="dup-badge">同名共 ' + o._dupTotal + ' 筆・這是第 ' + o._dupIndex + ' 筆</span>' : "";
+          var oidForDel = o.orderId || o.id || "";
           card.innerHTML =
             '<div class="o-head"><span class="o-name">' + escapeHtml(o.name) + dupHtml + '</span><span class="o-time">' + fmtTime(o.time) + "</span></div>" +
             '<ul class="o-items">' + itemsHtml + "</ul>" + noteHtml +
-            '<div class="o-total">小計 ' + money(o.total) + "</div>";
+            '<div class="o-total">小計 ' + money(o.total) + "</div>" +
+            '<div class="o-actions"><button type="button" class="admin-del-btn" data-order-id="' + escapeHtml(String(oidForDel)) + '" data-name="' + escapeHtml(o.name || "") + '" aria-label="刪除 ' + escapeHtml(o.name || "") + ' 的這筆訂單">刪除訂單</button></div>';
           ol.appendChild(card);
         });
       }
@@ -1402,6 +1416,39 @@
           var oid = cancelBtn.dataset.orderId;
           openActionConfirm("取消整筆訂單", "確定要取消這一整筆訂單嗎？取消後這筆的所有品項都會一併取消，另一筆同名訂單不會受影響。", "確定取消訂單", function (done) { doCancel(oid, done); });
         }
+      });
+
+      /* ---------- 後台：刪除訂單 ---------- */
+      function doAdminDelete(orderId, done) {
+        postAction({ action: "cancel", orderId: orderId })
+          .then(function (res) {
+            if (!res || !res.ok) { done((res && res.error) || "刪除失敗，請稍後再試一次。"); return; }
+            done(null);
+            fetchData();
+          })
+          .catch(function () { done("連線失敗，刪除沒有送出。請檢查網路後再試一次。"); });
+      }
+      document.getElementById("ordersList").addEventListener("click", function (e) {
+        var delBtn = e.target.closest(".admin-del-btn");
+        if (!delBtn) return;
+        var oid = delBtn.dataset.orderId;
+        var ord = adminOrdersCache.find(function (o) { return String(o.orderId || o.id || "") === String(oid); });
+        var buyerName = (ord ? ord.name : delBtn.dataset.name) || "這位訂購人";
+        if (!oid) {
+          openActionConfirm("無法刪除", "找不到這筆訂單的編號，無法刪除。請按「重新整理」後再試一次。", "知道了", function (done) { done(null); });
+          return;
+        }
+        var detail = "";
+        if (ord) {
+          var cnt = (ord.items || []).reduce(function (s, it) { return s + (Number(it.qty) || 0); }, 0);
+          detail = "（" + cnt + " 件品項，小計 " + money(ord.total) + "）";
+        }
+        openActionConfirm(
+          "刪除訂單",
+          "確定要刪除「" + buyerName + "」的這一整筆訂單" + detail + "嗎？刪除後這筆的所有品項都會一併移除，品項總數、總金額和限量剩餘都會扣回來，這個動作不能復原。",
+          "確定刪除",
+          function (done) { doAdminDelete(oid, done); }
+        );
       });
 
       /* ---------- 初始化 ---------- */
